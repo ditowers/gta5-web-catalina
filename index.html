@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>GTA 5 Web — Mini juego pa' Catalina</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: #0b0e14; color: #fff;
+    font-family: -apple-system, Helvetica, Arial, sans-serif; overflow: hidden; }
+  #wrap { position: relative; width: 100%; height: 100%; }
+  canvas { display: block; width: 100%; height: 100%; background: #2e7d32; }
+  #hud { position: absolute; top: 10px; left: 12px; right: 12px;
+    display: -webkit-flex; display: flex; -webkit-justify-content: space-between;
+    justify-content: space-between; pointer-events: none;
+    text-shadow: 0 2px 4px rgba(0,0,0,.8); }
+  #money { font-size: 26px; font-weight: 800; color: #7CFC00; }
+  #stars { font-size: 26px; letter-spacing: 2px; color: #fff; }
+  #stars .off { color: rgba(255,255,255,.25); }
+  #bar { width: 180px; height: 10px; background: rgba(0,0,0,.55);
+    border: 1px solid rgba(255,255,255,.6); margin-top: 6px; }
+  #hp { height: 100%; width: 100%; background: #e53935; }
+  #msg { position: absolute; left: 0; right: 0; top: 38%; text-align: center;
+    pointer-events: none; text-shadow: 0 3px 8px rgba(0,0,0,.9); }
+  #msg h1 { font-size: 44px; letter-spacing: 1px; }
+  #msg p { font-size: 16px; margin-top: 8px; }
+  #touch { position: absolute; bottom: 14px; left: 0; right: 0;
+    display: -webkit-flex; display: flex; -webkit-justify-content: space-between;
+    justify-content: space-between; padding: 0 16px; }
+  .pad { display: -webkit-flex; display: flex; gap: 10px; }
+  .btn { width: 62px; height: 62px; border-radius: 50%; border: 2px solid rgba(255,255,255,.7);
+    background: rgba(0,0,0,.45); color: #fff; font-size: 24px; text-align: center;
+    line-height: 58px; -webkit-user-select: none; user-select: none; touch-action: none; }
+  .btn:active { background: rgba(255,255,255,.35); }
+  #note { position: absolute; bottom: 6px; left: 0; right: 0; text-align: center;
+    font-size: 11px; color: rgba(255,255,255,.65); pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game"></canvas>
+  <div id="hud">
+    <div>
+      <div id="money">$0</div>
+      <div id="bar"><div id="hp"></div></div>
+    </div>
+    <div id="stars"></div>
+  </div>
+  <div id="msg">
+    <h1>GTA 5 WEB</h1>
+    <p>Mini juego fan-made pa' correr en Catalina. WASD / flechas pa' manejar, Shift = nitro.</p>
+    <p><b>Toca o aprieta una tecla pa' empezar.</b> Recoge el dinero, escapa de la policía.</p>
+  </div>
+  <div id="touch">
+    <div class="pad">
+      <div class="btn" id="bL">&#9664;</div>
+      <div class="btn" id="bR">&#9654;</div>
+    </div>
+    <div class="pad">
+      <div class="btn" id="bD">&#9660;</div>
+      <div class="btn" id="bU">&#9650;</div>
+    </div>
+  </div>
+  <div id="note">Proyecto fan-made sin afiliación con Rockstar Games. No contiene archivos ni assets de GTA V.</div>
+</div>
+<script>
+(function () {
+  'use strict';
+  var cv = document.getElementById('game'), ctx = cv.getContext('2d');
+  var W = 0, H = 0;
+  function resize() {
+    W = cv.width = window.innerWidth;
+    H = cv.height = window.innerHeight;
+  }
+  window.addEventListener('resize', resize); resize();
+
+  // Ciudad: rejilla de calles cada 220px, edificios en las manzanas.
+  var BLOCK = 220, ROAD = 64, WORLD = 4400;
+  var buildings = [], i, j;
+  var palette = ['#546e7a','#607d8b','#78909c','#455a64','#6d4c41','#5d4037','#37474f'];
+  function seeded(n) { var x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x); }
+  for (i = 0; i < WORLD / BLOCK; i++) {
+    for (j = 0; j < WORLD / BLOCK; j++) {
+      var s = seeded(i * 31 + j * 17);
+      buildings.push({
+        x: i * BLOCK + ROAD / 2 + 8, y: j * BLOCK + ROAD / 2 + 8,
+        w: BLOCK - ROAD - 16, h: BLOCK - ROAD - 16,
+        c: palette[Math.floor(s * palette.length)],
+        roof: s > 0.5
+      });
+    }
+  }
+
+  var keys = {};
+  var started = false, over = false;
+  var car, cops, pickups, money, wanted, hp, frame;
+
+  function reset() {
+    car = { x: WORLD / 2, y: WORLD / 2, a: -Math.PI / 2, v: 0 };
+    cops = []; pickups = []; money = 0; wanted = 1; hp = 100; frame = 0; over = false;
+    for (var k = 0; k < 26; k++) spawnPickup();
+    updateHud();
+  }
+  function spawnPickup() {
+    // Sobre una calle, no dentro de un edificio.
+    var vertical = Math.random() < 0.5;
+    var lane = Math.floor(Math.random() * (WORLD / BLOCK)) * BLOCK;
+    pickups.push(vertical
+      ? { x: lane + (Math.random() * 24 - 12), y: Math.random() * WORLD }
+      : { x: Math.random() * WORLD, y: lane + (Math.random() * 24 - 12) });
+  }
+  function spawnCop() {
+    var ang = Math.random() * Math.PI * 2, d = 620;
+    cops.push({ x: car.x + Math.cos(ang) * d, y: car.y + Math.sin(ang) * d,
+                a: 0, v: 0, hitCd: 0 });
+  }
+
+  var moneyEl = document.getElementById('money');
+  var starsEl = document.getElementById('stars');
+  var hpEl = document.getElementById('hp');
+  var msgEl = document.getElementById('msg');
+  function updateHud() {
+    moneyEl.textContent = '$' + money;
+    var s = '';
+    for (var k = 1; k <= 5; k++) s += k <= wanted ? '★' : '<span class="off">★</span>';
+    starsEl.innerHTML = s;
+    hpEl.style.width = Math.max(0, hp) + '%';
+  }
+
+  function start() {
+    if (!started || over) { reset(); started = true; msgEl.style.display = 'none'; }
+  }
+  window.addEventListener('keydown', function (e) {
+    keys[e.keyCode] = true; start();
+    if ([37,38,39,40,32].indexOf(e.keyCode) >= 0) e.preventDefault();
+  });
+  window.addEventListener('keyup', function (e) { keys[e.keyCode] = false; });
+  function bind(id, code) {
+    var el = document.getElementById(id);
+    function on(e) { e.preventDefault(); keys[code] = true; start(); }
+    function off(e) { e.preventDefault(); keys[code] = false; }
+    el.addEventListener('touchstart', on); el.addEventListener('touchend', off);
+    el.addEventListener('mousedown', on); el.addEventListener('mouseup', off);
+    el.addEventListener('mouseleave', off);
+  }
+  bind('bL', 37); bind('bR', 39); bind('bU', 38); bind('bD', 40);
+  cv.addEventListener('touchstart', start); cv.addEventListener('mousedown', start);
+
+  function inBuilding(x, y) {
+    var bx = Math.floor(x / BLOCK), by = Math.floor(y / BLOCK);
+    var lx = x - bx * BLOCK, ly = y - by * BLOCK;
+    return lx > ROAD / 2 + 4 && lx < BLOCK - ROAD / 2 - 4 &&
+           ly > ROAD / 2 + 4 && ly < BLOCK - ROAD / 2 - 4;
+  }
+  function moveCar(c, throttle, steer, maxV, accel) {
+    c.v += throttle * accel;
+    c.v *= 0.985;
+    if (c.v > maxV) c.v = maxV;
+    if (c.v < -maxV * 0.45) c.v = -maxV * 0.45;
+    if (Math.abs(c.v) > 0.15) c.a += steer * 0.045 * (c.v >= 0 ? 1 : -1) *
+      Math.min(1, Math.abs(c.v) / 3);
+    var nx = c.x + Math.cos(c.a) * c.v, ny = c.y + Math.sin(c.a) * c.v;
+    if (!inBuilding(nx, c.y)) c.x = nx; else c.v *= 0.4;
+    if (!inBuilding(c.x, ny)) c.y = ny; else c.v *= 0.4;
+    c.x = Math.max(30, Math.min(WORLD - 30, c.x));
+    c.y = Math.max(30, Math.min(WORLD - 30, c.y));
+  }
+
+  function step() {
+    if (!started || over) return;
+    frame++;
+    var up = keys[38] || keys[87], down = keys[40] || keys[83];
+    var left = keys[37] || keys[65], right = keys[39] || keys[68];
+    var nitro = keys[16];
+    moveCar(car, (up ? 1 : 0) - (down ? 1 : 0), (right ? 1 : 0) - (left ? 1 : 0),
+            nitro ? 11.5 : 7.5, nitro ? 0.34 : 0.22);
+
+    // Nivel de búsqueda sube con el dinero.
+    wanted = Math.min(5, 1 + Math.floor(money / 500));
+    var wantCops = wanted + 1;
+    if (cops.length < wantCops && frame % 90 === 0) spawnCop();
+
+    for (var k = cops.length - 1; k >= 0; k--) {
+      var cop = cops[k];
+      var dx = car.x - cop.x, dy = car.y - cop.y;
+      var dist = Math.sqrt(dx * dx + dy * dy);
+      var target = Math.atan2(dy, dx);
+      var diff = target - cop.a;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      moveCar(cop, 1, Math.max(-1, Math.min(1, diff * 2.2)),
+              6.4 + wanted * 0.45, 0.2);
+      if (cop.hitCd > 0) cop.hitCd--;
+      if (dist < 42 && cop.hitCd === 0) {
+        hp -= 9; cop.hitCd = 45; car.v *= 0.55; updateHud();
+        if (hp <= 0) gameOver();
+      }
+      if (dist > 1600) cops.splice(k, 1);
+    }
+
+    for (var p = pickups.length - 1; p >= 0; p--) {
+      var pk = pickups[p];
+      var pdx = car.x - pk.x, pdy = car.y - pk.y;
+      if (pdx * pdx + pdy * pdy < 34 * 34) {
+        pickups.splice(p, 1); money += 100; spawnPickup(); updateHud();
+      }
+    }
+  }
+
+  function gameOver() {
+    over = true;
+    msgEl.innerHTML = '<h1 style="color:#e53935">WASTED</h1>' +
+      '<p>Te agarraron con $' + money + '.</p><p><b>Toca o aprieta una tecla pa\' otra vez.</b></p>';
+    msgEl.style.display = 'block';
+  }
+
+  function drawCar(c, body, stripe) {
+    ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.a);
+    ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.fillRect(-19, -8, 40, 20);
+    ctx.fillStyle = body; ctx.fillRect(-20, -11, 40, 22);
+    ctx.fillStyle = stripe; ctx.fillRect(-20, -3, 40, 6);
+    ctx.fillStyle = '#b3e5fc'; ctx.fillRect(2, -8, 10, 16);
+    ctx.fillStyle = '#111';
+    ctx.fillRect(-16, -14, 9, 5); ctx.fillRect(8, -14, 9, 5);
+    ctx.fillRect(-16, 9, 9, 5); ctx.fillRect(8, 9, 9, 5);
+    ctx.restore();
+  }
+
+  function draw() {
+    var camX = car ? car.x - W / 2 : WORLD / 2 - W / 2;
+    var camY = car ? car.y - H / 2 : WORLD / 2 - H / 2;
+    ctx.fillStyle = '#33691e'; ctx.fillRect(0, 0, W, H);
+    ctx.save(); ctx.translate(-camX, -camY);
+
+    // Calles
+    ctx.fillStyle = '#37474f';
+    var x, y;
+    for (x = 0; x <= WORLD; x += BLOCK) ctx.fillRect(x - ROAD / 2, 0, ROAD, WORLD);
+    for (y = 0; y <= WORLD; y += BLOCK) ctx.fillRect(0, y - ROAD / 2, WORLD, ROAD);
+    // Líneas del centro
+    ctx.fillStyle = '#fdd835';
+    for (x = 0; x <= WORLD; x += BLOCK)
+      for (y = 0; y < WORLD; y += 44) ctx.fillRect(x - 2, y, 4, 22);
+    for (y = 0; y <= WORLD; y += BLOCK)
+      for (x = 0; x < WORLD; x += 44) ctx.fillRect(x, y - 2, 22, 4);
+
+    // Edificios visibles
+    for (var b = 0; b < buildings.length; b++) {
+      var bd = buildings[b];
+      if (bd.x + bd.w < camX || bd.y + bd.h < camY ||
+          bd.x > camX + W || bd.y > camY + H) continue;
+      ctx.fillStyle = 'rgba(0,0,0,.4)'; ctx.fillRect(bd.x + 7, bd.y + 9, bd.w, bd.h);
+      ctx.fillStyle = bd.c; ctx.fillRect(bd.x, bd.y, bd.w, bd.h);
+      if (bd.roof) {
+        ctx.fillStyle = 'rgba(255,255,255,.16)';
+        ctx.fillRect(bd.x + 14, bd.y + 14, bd.w - 28, bd.h - 28);
+      }
+    }
+
+    // Dinero
+    ctx.font = 'bold 24px Helvetica, Arial'; ctx.textAlign = 'center';
+    for (var p = 0; p < pickups.length; p++) {
+      var pk = pickups[p];
+      ctx.fillStyle = '#1b5e20'; ctx.beginPath();
+      ctx.arc(pk.x, pk.y, 15, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#7CFC00'; ctx.fillText('$', pk.x, pk.y + 8);
+    }
+
+    for (var k = 0; k < cops.length; k++) {
+      drawCar(cops[k], '#eceff1', '#1565c0');
+      // Sirena
+      var flash = Math.floor(frame / 8) % 2 === 0;
+      ctx.fillStyle = flash ? '#e53935' : '#1e88e5';
+      ctx.beginPath(); ctx.arc(cops[k].x, cops[k].y, 6, 0, Math.PI * 2); ctx.fill();
+    }
+    if (car) drawCar(car, '#fb8c00', '#212121');
+    ctx.restore();
+
+    // Minimapa
+    var ms = 132, mx = W - ms - 12, my = H - ms - 92;
+    ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(mx, my, ms, ms);
+    ctx.strokeStyle = 'rgba(255,255,255,.7)'; ctx.strokeRect(mx, my, ms, ms);
+    function dot(wx, wy, color, r) {
+      ctx.fillStyle = color; ctx.beginPath();
+      ctx.arc(mx + wx / WORLD * ms, my + wy / WORLD * ms, r, 0, Math.PI * 2); ctx.fill();
+    }
+    for (var q = 0; q < pickups.length; q++) dot(pickups[q].x, pickups[q].y, '#7CFC00', 2);
+    for (var c2 = 0; c2 < cops.length; c2++) dot(cops[c2].x, cops[c2].y, '#42a5f5', 3);
+    if (car) dot(car.x, car.y, '#fb8c00', 4);
+  }
+
+  reset(); started = false;
+  function loop() { step(); draw(); window.requestAnimationFrame(loop); }
+  loop();
+})();
+</script>
+</body>
+</html>
